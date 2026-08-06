@@ -90,7 +90,8 @@ def upsert_product(
 
 def sync_products(db: Session, store: ShoplineStore, products: List[dict]) -> Dict:
     """Upsert a batch of products, batch-embedding them first."""
-    stats = {"synced_count": 0, "created_count": 0, "updated_count": 0, "failed_count": 0}
+    stats = {"synced_count": 0, "created_count": 0, "updated_count": 0, "failed_count": 0,
+             "embedding_failed_count": 0}
 
     embeddings_map = {}
     if settings.ENABLE_EMBEDDINGS:
@@ -98,9 +99,22 @@ def sync_products(db: Session, store: ShoplineStore, products: List[dict]) -> Di
         if svc:
             texts = [svc.prepare_product_text(p) for p in products]
             ids = [str(p.get("id")) for p in products]
-            for pid, emb in zip(ids, svc.generate_embeddings_batch(texts)):
+            for pid, text, emb in zip(ids, texts, svc.generate_embeddings_batch(texts)):
                 if emb is not None:
                     embeddings_map[pid] = emb
+                elif text.strip():
+                    # Non-empty text that produced no vector means the embedding
+                    # call failed — not that there was nothing to embed. The
+                    # product still upserts below, but it stays invisible to
+                    # semantic search until something re-syncs it, so counting
+                    # that as a clean sync is how the damage stayed unnoticed.
+                    stats["embedding_failed_count"] += 1
+            if stats["embedding_failed_count"]:
+                logger.warning(
+                    "%d/%d SHOPLINE products upserted without an embedding "
+                    "(invisible to semantic search until re-synced)",
+                    stats["embedding_failed_count"], len(products),
+                )
 
     for raw in products:
         pid = str(raw.get("id"))
@@ -131,7 +145,8 @@ def full_sync(db: Session, store: ShoplineStore, page_limit: int = 200, max_page
     stop when a page returns fewer than `limit`. Verify cursor semantics at scale.
     """
     total = {"status": "completed", "total_products": 0, "synced_count": 0,
-             "created_count": 0, "updated_count": 0, "failed_count": 0, "pages_fetched": 0}
+             "created_count": 0, "updated_count": 0, "failed_count": 0,
+             "embedding_failed_count": 0, "pages_fetched": 0}
 
     client = ShoplineClient(store.shop_handle, store.access_token)
     try:
@@ -144,7 +159,8 @@ def full_sync(db: Session, store: ShoplineStore, page_limit: int = 200, max_page
                 break
 
             batch = sync_products(db, store, products)
-            for k in ("synced_count", "created_count", "updated_count", "failed_count"):
+            for k in ("synced_count", "created_count", "updated_count", "failed_count",
+                      "embedding_failed_count"):
                 total[k] += batch[k]
             total["total_products"] += len(products)
             logger.info("SHOPLINE sync page %d: %d/%d", page, batch["synced_count"], len(products))

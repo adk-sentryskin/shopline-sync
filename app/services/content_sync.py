@@ -35,7 +35,7 @@ def _normalize_article(raw: dict) -> dict:
 def full_sync(db: Session, store: ShoplineStore) -> Dict:
     """List blogs -> list each blog's articles -> embed + upsert as documents."""
     total = {"status": "completed", "blogs": 0, "articles": 0,
-             "synced_count": 0, "failed_count": 0}
+             "synced_count": 0, "failed_count": 0, "embedding_failed_count": 0}
     client = ShoplineClient(store.shop_handle, store.access_token)
     try:
         blogs_resp = client.get("/store/blogs.json")
@@ -57,6 +57,7 @@ def full_sync(db: Session, store: ShoplineStore) -> Dict:
         stats = sync_documents(db, store, docs)
         total["synced_count"] = stats["synced_count"]
         total["failed_count"] = stats["failed_count"]
+        total["embedding_failed_count"] = stats["embedding_failed_count"]
     except Exception as e:
         total["status"] = "partial" if total["synced_count"] else "failed"
         total["error"] = str(e)
