@@ -15,7 +15,11 @@ env/
 *.json
 !package.json
 !package-lock.json
+!lint-baseline.json
 *-service-account*.json
 
 # OS
 .DS_Store
+
+# Tooling caches
+.ruff_cache/

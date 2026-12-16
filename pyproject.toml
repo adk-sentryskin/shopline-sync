@@ -1,0 +1,41 @@
+# Tooling config only (the service is not packaged). `make verify` is the entrypoint.
+[tool.ruff]
+target-version = "py311"   # matches Dockerfile (python:3.11-slim)
+line-length = 120
+extend-exclude = ["shopline-app", "migrations"]
+
+[tool.ruff.lint]
+select = [
+    "E",      # pycodestyle errors
+    "F",      # pyflakes
+    "B",      # bugbear
+    "I",      # isort
+    "UP",     # pyupgrade
+    "ASYNC",  # blocking calls inside async def (covers NO-BLOCKING-SLEEP: ASYNC251)
+    "S",      # bandit (security)
+    "TID",    # tidy-imports (banned-api below)
+]
+ignore = [
+    "E501",   # long lines: formatter territory, not a correctness invariant
+    "B008",   # FastAPI's Depends()/Query() in defaults is the framework idiom
+    "S101",   # assert is fine (tests, invariants)
+    "S104",   # binding 0.0.0.0 is required on Cloud Run
+    "UP007",  # Optional[X] vs X | None: churn without benefit
+    "UP006",  # List/Dict vs list/dict: churn without benefit
+    "UP035",  # typing.List import deprecation: same
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106", "S108", "S311", "S603"]
+"scripts/**" = ["S603", "S607"]
+# Imports requests.exceptions only to *catch* google-auth's transport errors.
+"app/services/embedding_service.py" = ["TID251"]
+
+# time.sleep inside `async def` is ASYNC251 (selected above) -- that is the
+# NO-BLOCKING-SLEEP rule. Sync code running in the threadpool may sleep.
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"requests".msg = "Use httpx via app.services.shopline_client (shared timeouts, 429 backoff). `requests` is sync-only and blocks the event loop."

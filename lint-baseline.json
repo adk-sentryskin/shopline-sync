@@ -1,0 +1,88 @@
+{
+  "app/config.py": {
+    "I001": 1
+  },
+  "app/database.py": {
+    "I001": 1
+  },
+  "app/main.py": {
+    "I001": 1
+  },
+  "app/middleware/auth.py": {
+    "ASYNC-SYNC-WORK": 2,
+    "I001": 1
+  },
+  "app/models.py": {
+    "I001": 1
+  },
+  "app/routers/diagnostics.py": {
+    "ASYNC-SYNC-WORK": 6
+  },
+  "app/routers/oauth.py": {
+    "ASYNC-SYNC-WORK": 8
+  },
+  "app/routers/orders.py": {
+    "ASYNC-SYNC-WORK": 2,
+    "UP017": 2
+  },
+  "app/routers/sync.py": {
+    "ASYNC-SYNC-WORK": 10,
+    "B904": 2
+  },
+  "app/routers/webhooks.py": {
+    "I001": 1,
+    "WEBHOOK-HMAC-REQUIRED": 3
+  },
+  "app/schemas.py": {
+    "I001": 1
+  },
+  "app/services/content_sync.py": {
+    "I001": 1
+  },
+  "app/services/document_sync.py": {
+    "B905": 2
+  },
+  "app/services/embedding_service.py": {
+    "B905": 1,
+    "I001": 1,
+    "S110": 3
+  },
+  "app/services/order_attribution.py": {
+    "UP017": 1,
+    "UP028": 1
+  },
+  "app/services/order_sync.py": {
+    "F401": 2
+  },
+  "app/services/product_sync.py": {
+    "B905": 1
+  },
+  "app/services/shopline_oauth.py": {
+    "I001": 1,
+    "UP017": 3
+  },
+  "app/services/webhook_manager.py": {
+    "API-VERSION-LITERAL": 2
+  },
+  "app/services/webhook_processor.py": {
+    "I001": 1,
+    "S110": 1,
+    "UP017": 1
+  },
+  "app/utils/encryption.py": {
+    "B904": 2,
+    "I001": 1
+  },
+  "app/utils/signature.py": {
+    "I001": 1
+  },
+  "app/utils/webhook_verification.py": {
+    "I001": 1
+  },
+  "init_db.py": {
+    "I001": 1
+  },
+  "run.py": {
+    "I001": 1
+  }
+}
