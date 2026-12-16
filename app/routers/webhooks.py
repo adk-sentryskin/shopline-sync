@@ -3,23 +3,48 @@
 ⚠️ SHOPLINE requires a 200 ACK within 5 seconds → we verify + ack immediately
 and process in a BackgroundTask. HMAC is base16 hex (X-Shopline-Hmac-Sha256).
 
-CAPTURE MODE: while settings.WEBHOOK_VERIFY_STRICT is False, we log the full
-headers + a body preview and ACK even on HMAC failure — used to learn the exact
-header names + confirm SHOPLINE_WEBHOOK_SECRET from the first real webhook. Flip
-WEBHOOK_VERIFY_STRICT=True (and set the real secret) before production.
+Every state-changing route depends on ``verified_webhook_body``: a missing or
+invalid signature gets 401 and is never processed. WEBHOOK_VERIFY_STRICT=false
+is an escape hatch only (log a WARNING and accept) — never in production.
+Logs carry topic + validity only; never headers or body (customer PII).
 """
 import json
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 
 from app.config import settings
 from app.services.webhook_processor import process_webhook
-from app.utils.webhook_verification import verify_webhook, extract_webhook_topic
+from app.utils.webhook_verification import extract_webhook_topic, verify_webhook
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/webhooks", tags=["webhooks"])
+
+
+async def verified_webhook_body(request: Request) -> bytes:
+    """Return the raw body iff X-Shopline-Hmac-Sha256 is a valid signature of it.
+
+    Invalid/missing signature → 401 (generic detail), unless the
+    WEBHOOK_VERIFY_STRICT=false escape hatch is set, in which case it is logged
+    at WARNING and accepted.
+    """
+    raw = await request.body()
+    topic = extract_webhook_topic({k.lower(): v for k, v in request.headers.items()})
+    valid = verify_webhook(raw, request.headers.get("x-shopline-hmac-sha256"))
+
+    logger.info("SHOPLINE webhook received topic=%s hmac_valid=%s", topic, valid)
+
+    if valid:
+        return raw
+    if settings.WEBHOOK_VERIFY_STRICT:
+        logger.warning("SHOPLINE webhook rejected: invalid HMAC topic=%s", topic)
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    logger.warning(
+        "SHOPLINE webhook HMAC invalid but accepted (WEBHOOK_VERIFY_STRICT=false) topic=%s",
+        topic,
+    )
+    return raw
 
 
 def _extract_handle(headers: dict, payload: dict) -> Optional[str]:
@@ -37,32 +62,22 @@ async def webhooks_info():
 
 
 @router.post("/shopline")
-async def receive_shopline_webhook(request: Request, background_tasks: BackgroundTasks):
-    """Verify HMAC, ACK 200 within 5s, then process asynchronously."""
-    raw = await request.body()
+async def receive_shopline_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    raw: bytes = Depends(verified_webhook_body),
+):
+    """HMAC verified by the dependency; ACK 200 within 5s, process in background."""
     headers = {k.lower(): v for k, v in request.headers.items()}
-    hmac_header = headers.get("x-shopline-hmac-sha256")
     topic = extract_webhook_topic(headers)
-
-    valid = verify_webhook(raw, hmac_header)
-
-    # Capture/diagnostic logging (cheap; invaluable for confirming the real shape).
-    logger.info(
-        "SHOPLINE webhook received topic=%s hmac_valid=%s headers=%s body=%s",
-        topic, valid,
-        {k: v for k, v in headers.items() if k.startswith("x-shopline")},
-        raw[:300],
-    )
-
-    if settings.WEBHOOK_VERIFY_STRICT and not valid:
-        # Still 200 (don't leak verification details); just don't process.
-        logger.warning("Rejected webhook (invalid HMAC) topic=%s", topic)
-        return {"status": "ok"}
 
     try:
         payload = json.loads(raw) if raw else {}
     except json.JSONDecodeError:
         logger.warning("Webhook body not JSON (topic=%s)", topic)
+        return {"status": "ok"}
+    if not isinstance(payload, dict):
+        logger.warning("Webhook body not a JSON object (topic=%s)", topic)
         return {"status": "ok"}
 
     handle = _extract_handle(headers, payload)
@@ -72,12 +87,18 @@ async def receive_shopline_webhook(request: Request, background_tasks: Backgroun
 
 # --- GDPR mandatory compliance webhooks (required to publish the app) ---
 @router.post("/customers/redact")
-async def gdpr_customer_redact():
-    """GDPR: customer data deletion. ACK 200 (processing TODO)."""
+async def gdpr_customer_redact(raw: bytes = Depends(verified_webhook_body)):
+    """GDPR: customer data deletion. HMAC-verified ACK 200.
+
+    TODO: process the redaction (delete the customer's data) in a background task.
+    """
     return {"status": "ok"}
 
 
 @router.post("/shop/redact")
-async def gdpr_shop_redact():
-    """GDPR: store data deletion. ACK 200 (processing TODO)."""
+async def gdpr_shop_redact(raw: bytes = Depends(verified_webhook_body)):
+    """GDPR: store data deletion. HMAC-verified ACK 200.
+
+    TODO: process the redaction (delete the store's data) in a background task.
+    """
     return {"status": "ok"}

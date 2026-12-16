@@ -22,12 +22,17 @@ class Settings(BaseSettings):
     SHOPLINE_API_KEY: str            # client id
     SHOPLINE_API_SECRET: str         # client secret
     SHOPLINE_WEBHOOK_SECRET: str     # HMAC signing secret (often == app secret; confirm)
-    # ⚠️ When False, webhook HMAC failures are logged but NOT rejected — used to
-    # CAPTURE the first real webhook (learn headers + confirm the secret).
-    # MUST be True before production.
-    WEBHOOK_VERIFY_STRICT: bool = False
+    # Webhook HMAC enforcement. True (default): bad/missing X-Shopline-Hmac-Sha256
+    # -> 401 and nothing is processed. False is a rollout ESCAPE HATCH only: the
+    # failure is logged at WARNING and the webhook is still processed. Set it
+    # explicitly (WEBHOOK_VERIFY_STRICT=false) only while confirming the secret.
+    WEBHOOK_VERIFY_STRICT: bool = True
     # Admin API version (path segment). v20260601 confirmed current (2026-06-11).
     SHOPLINE_API_VERSION: str = "v20260601"
+    # api_version sent when subscribing webhooks (payload shape of deliveries).
+    # Everything before v20250301 was retired 2026-09-30; keep it on the same
+    # supported version as the Admin API unless SHOPLINE documents otherwise.
+    SHOPLINE_WEBHOOK_API_VERSION: str = "v20260601"
     SHOPLINE_SCOPES: str = "read_products,read_orders,read_content,read_page,read_shop_policy,read_store_information"
 
     # Application
