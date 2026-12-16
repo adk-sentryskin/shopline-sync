@@ -28,6 +28,14 @@ def _encrypt(value):
     return get_encryption().encrypt(value)
 
 
+# ShoplineStore.is_active values. NEEDS_REAUTH reuses the existing integer
+# column (no schema change): the token could not be refreshed and the merchant
+# must reconnect via OAuth, which sets it back to ACTIVE.
+STORE_DISCONNECTED = 0
+STORE_ACTIVE = 1
+STORE_NEEDS_REAUTH = 2
+
+
 class ShoplineStore(Base):
     __tablename__ = "shopline_stores"
     __table_args__ = {"schema": "shopline_sync"}
@@ -43,7 +51,7 @@ class ShoplineStore(Base):
     token_expires_at = Column(DateTime(timezone=True), nullable=True)
 
     scopes = Column(String(500), nullable=True)
-    is_active = Column(Integer, default=1)  # 1=active, 0=disconnected
+    is_active = Column(Integer, default=1)  # STORE_ACTIVE / STORE_DISCONNECTED / STORE_NEEDS_REAUTH
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 

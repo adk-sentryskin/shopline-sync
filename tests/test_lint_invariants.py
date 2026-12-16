@@ -119,6 +119,26 @@ CASES = [
         async def h():
             return {}
     """),
+    # ---- TOKEN-VIA-GETTER --------------------------------------------------
+    ("TOKEN-VIA-GETTER", "app/routers/sync.py", True, """
+        client = ShoplineClient(store.shop_handle, store.access_token)
+    """),
+    ("TOKEN-VIA-GETTER", "app/middleware/auth.py", True, """
+        if not store.access_token:
+            raise HTTPException(403)
+    """),
+    ("TOKEN-VIA-GETTER", "app/services/x.py", True, """
+        raw = store._access_token
+    """),
+    ("TOKEN-VIA-GETTER", "app/routers/oauth.py", False, """
+        store.access_token = None
+        client = open_store_client(db, store)
+        ok = has_access_token(store)
+        tok = tokens["access_token"]
+    """),
+    ("TOKEN-VIA-GETTER", "app/services/store_tokens.py", False, """
+        token = store.access_token
+    """),
     ("WEBHOOK-HMAC-REQUIRED", "app/routers/webhooks.py", False, """
         @router.get("/")
         async def info():

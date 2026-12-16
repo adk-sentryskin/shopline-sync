@@ -4,6 +4,8 @@ POST /api/oauth/start    (API-key protected) -> returns the authorize URL for
                           the frontend to redirect the merchant to.
 GET  /api/oauth/callback (public — SHOPLINE redirects the browser here) ->
                           verifies signed state, exchanges code, persists store.
+
+Handlers touching the DB or SHOPLINE are plain ``def`` (threadpool), not async.
 """
 import logging
 from typing import Optional
@@ -16,10 +18,11 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app.middleware.auth import get_optional_merchant
-from app.models import ShoplineStore
+from app.models import STORE_DISCONNECTED, STORE_NEEDS_REAUTH, ShoplineStore
 from app.schemas import OAuthStart
 from app.services import shopline_oauth
 from app.services.shopline_client import ShoplineClient
+from app.services.store_tokens import has_access_token, reactivate, save_tokens
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/oauth", tags=["oauth"])
@@ -35,12 +38,14 @@ async def oauth_start(payload: OAuthStart):
 
 
 @router.get("/status")
-async def oauth_status(store: ShoplineStore = Depends(get_optional_merchant)):
+def oauth_status(store: ShoplineStore = Depends(get_optional_merchant)):
     """Connection status for a merchant. Returns connected=false (200) when no store."""
-    if store is None or not store.is_active:
+    if store is None or store.is_active == STORE_DISCONNECTED:
         return {"connected": False}
+    if store.is_active == STORE_NEEDS_REAUTH:
+        return {"connected": False, "needs_reauth": True, "shop_handle": store.shop_handle}
     return {
-        "connected": bool(store.access_token),
+        "connected": has_access_token(store),
         "shop_handle": store.shop_handle,
         "site_url": store.site_url,
         "scopes": store.scopes,
@@ -50,14 +55,14 @@ async def oauth_status(store: ShoplineStore = Depends(get_optional_merchant)):
 
 
 @router.post("/disconnect")
-async def oauth_disconnect(
+def oauth_disconnect(
     store: ShoplineStore = Depends(get_optional_merchant),
     db: Session = Depends(get_db),
 ):
     """Disconnect a merchant's SHOPLINE store (deactivate + clear tokens)."""
     if store is None:
         return {"disconnected": True, "note": "no store was connected"}
-    store.is_active = 0
+    store.is_active = STORE_DISCONNECTED
     store.access_token = None
     store.refresh_token = None
     db.commit()
@@ -87,7 +92,7 @@ def _register_webhooks_bg(merchant_id: str) -> None:
     db = SessionLocal()
     try:
         store = db.query(ShoplineStore).filter(ShoplineStore.merchant_id == merchant_id).first()
-        if store and store.access_token:
+        if store and has_access_token(store):
             register_webhooks(db, store)
     except Exception as e:
         logger.warning("Webhook registration after connect failed for %s: %s", merchant_id, e)
@@ -130,7 +135,7 @@ def _apply_shop_identity(db: Session, merchant_id: str, shop_info: dict) -> Opti
 
 
 @router.get("/callback")
-async def oauth_callback(
+def oauth_callback(
     background_tasks: BackgroundTasks,
     code: str = Query(..., description="Authorization code from SHOPLINE"),
     customField: Optional[str] = Query(None, description="Signed state token"),
@@ -164,10 +169,9 @@ async def oauth_callback(
 
     store.shop_handle = handle
     store.site_url = f"https://{handle}.myshopline.com"  # synthesized fallback; refined below
-    store.access_token = tokens["access_token"]      # hybrid setter encrypts
-    store.token_expires_at = tokens["token_expires_at"]
+    save_tokens(store, tokens)  # hybrid setter encrypts
     store.scopes = tokens.get("scope")
-    store.is_active = 1
+    reactivate(store)  # clears needs-reauth / disconnected
 
     # Fetch the store's real name + primary domain and propagate them into
     # public.merchants so the agent-builder can create an agent (parity with the

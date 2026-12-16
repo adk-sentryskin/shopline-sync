@@ -267,6 +267,32 @@ class WebhookHmacRequiredChecker(Checker):
 
 
 # ---------------------------------------------------------------------------
+# TOKEN-VIA-GETTER
+# ---------------------------------------------------------------------------
+class TokenViaGetterChecker(Checker):
+    """Invariant: a store's access token is read only in
+    app/services/store_tokens.py. Everything else calls
+    ``open_store_client(db, store)`` / ``get_valid_access_token(db, store)`` (or
+    ``has_access_token(store)`` for a presence check), which refresh near expiry
+    under a row lock and force-refresh once on 401. Assigning a token (OAuth
+    callback, disconnect) is allowed; reading ``.access_token`` is not.
+
+    Incident: ``refresh_access_token`` had no callers. Every Admin API call
+    read ``store.access_token`` directly, so ~10h after connect every sync,
+    preview and webhook registration for that store failed with 401 until the
+    merchant manually reconnected.
+    """
+
+    EXCLUDE = ("app/services/store_tokens.py", "app/models.py")
+    ATTRS = {"access_token", "_access_token"}
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr in self.ATTRS and isinstance(node.ctx, ast.Load):
+            self.flag(node)
+        self.generic_visit(node)
+
+
+# ---------------------------------------------------------------------------
 # Registry: rule_id -> (Checker, path glob, message)
 # ---------------------------------------------------------------------------
 RULES: dict[str, tuple[type[Checker], str, str]] = {
@@ -287,6 +313,12 @@ RULES: dict[str, tuple[type[Checker], str, str]] = {
         "app/routers/webhooks.py",
         "webhook route does not verify the SHOPLINE HMAC; add a parameter "
         "`raw: bytes = Depends(verified_webhook_body)` so bad signatures get 401.",
+    ),
+    "TOKEN-VIA-GETTER": (
+        TokenViaGetterChecker,
+        "app/**",
+        "direct access-token read; use `open_store_client(db, store)` / "
+        "`get_valid_access_token(db, store)` / `has_access_token(store)` from app.services.store_tokens.",
     ),
 }
 

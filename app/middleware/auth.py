@@ -1,10 +1,17 @@
-from fastapi import Header, HTTPException, Depends
-from sqlalchemy.orm import Session
-from typing import Optional
-from app.database import get_db
-from app.models import ShoplineStore
-from app.config import settings
+"""Request auth dependencies.
+
+The store lookups are plain ``def`` (sync DB session -> FastAPI threadpool).
+"""
 import secrets
+from typing import Optional
+
+from fastapi import Depends, Header, HTTPException
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.database import get_db
+from app.models import STORE_ACTIVE, STORE_NEEDS_REAUTH, ShoplineStore
+from app.services.store_tokens import has_access_token
 
 
 async def verify_api_key(x_api_key: Optional[str] = Header(None)) -> bool:
@@ -18,7 +25,7 @@ async def verify_api_key(x_api_key: Optional[str] = Header(None)) -> bool:
     return True
 
 
-async def get_merchant_from_header(
+def get_merchant_from_header(
     x_merchant_id: Optional[str] = Header(None),
     db: Session = Depends(get_db),
 ) -> ShoplineStore:
@@ -31,14 +38,24 @@ async def get_merchant_from_header(
 
     store = (
         db.query(ShoplineStore)
-        .filter(ShoplineStore.merchant_id == x_merchant_id, ShoplineStore.is_active == 1)
+        .filter(ShoplineStore.merchant_id == x_merchant_id,
+                ShoplineStore.is_active.in_((STORE_ACTIVE, STORE_NEEDS_REAUTH)))
         .first()
     )
 
     if not store:
         raise HTTPException(status_code=404, detail="SHOPLINE store not found or inactive")
 
-    if not store.access_token:
+    if store.is_active == STORE_NEEDS_REAUTH:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "SHOPLINE store needs re-authorization: the access token could not be "
+                "refreshed. Reconnect via OAuth."
+            ),
+        )
+
+    if not has_access_token(store):
         raise HTTPException(
             status_code=403,
             detail="SHOPLINE store has not completed OAuth. Please authenticate first.",
@@ -47,7 +64,7 @@ async def get_merchant_from_header(
     return store
 
 
-async def get_optional_merchant(
+def get_optional_merchant(
     x_merchant_id: Optional[str] = Header(None),
     db: Session = Depends(get_db),
 ) -> Optional[ShoplineStore]:

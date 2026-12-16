@@ -11,7 +11,7 @@ from typing import Optional
 from sqlalchemy import update
 
 from app.database import SessionLocal
-from app.models import ShoplineStore, ShoplineProduct
+from app.models import STORE_ACTIVE, STORE_NEEDS_REAUTH, ShoplineProduct, ShoplineStore
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +21,9 @@ def _resolve_store(db, handle: Optional[str]) -> Optional[ShoplineStore]:
         return None
     return (
         db.query(ShoplineStore)
-        .filter(ShoplineStore.shop_handle == handle, ShoplineStore.is_active == 1)
+        # NEEDS_REAUTH stores still accept payload-only webhook updates (no API call).
+        .filter(ShoplineStore.shop_handle == handle,
+                ShoplineStore.is_active.in_((STORE_ACTIVE, STORE_NEEDS_REAUTH)))
         .first()
     )
 

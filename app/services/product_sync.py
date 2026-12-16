@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import ShoplineProduct, ShoplineStore
-from app.services.shopline_client import ShoplineClient
+from app.services.store_tokens import open_store_client
 
 logger = logging.getLogger(__name__)
 
@@ -148,7 +148,7 @@ def full_sync(db: Session, store: ShoplineStore, page_limit: int = 200, max_page
              "created_count": 0, "updated_count": 0, "failed_count": 0,
              "embedding_failed_count": 0, "pages_fetched": 0}
 
-    client = ShoplineClient(store.shop_handle, store.access_token)
+    client = open_store_client(db, store)
     try:
         page = 1
         while page <= max_pages:

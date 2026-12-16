@@ -3,6 +3,9 @@
 `preview` is a live read-only verification: fetch the first page of products
 from SHOPLINE using the stored token, no DB writes. The full sync (normalize ->
 upsert -> embed) builds on top of this.
+
+Handlers are plain ``def``: they do blocking HTTP + DB + embedding work, which
+FastAPI runs in its threadpool instead of on the event loop (ASYNC-SYNC-WORK).
 """
 import logging
 
@@ -12,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.middleware.auth import get_merchant_from_header
 from app.models import ShoplineStore
-from app.services.shopline_client import ShoplineClient
+from app.services.store_tokens import open_store_client
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/sync", tags=["sync"])
@@ -24,14 +27,17 @@ async def sync_info():
 
 
 @router.get("/products/preview")
-async def preview_products(store: ShoplineStore = Depends(get_merchant_from_header)):
+def preview_products(
+    store: ShoplineStore = Depends(get_merchant_from_header),
+    db: Session = Depends(get_db),
+):
     """Live read-only fetch of products from SHOPLINE (verifies token + endpoint)."""
-    client = ShoplineClient(store.shop_handle, store.access_token)
+    client = open_store_client(db, store)
     try:
         raw = client.list_products(limit=5)
     except Exception as e:
         logger.error("SHOPLINE product fetch failed for %s: %s", store.merchant_id, e)
-        raise HTTPException(status_code=502, detail=f"SHOPLINE product fetch failed: {e}")
+        raise HTTPException(status_code=502, detail=f"SHOPLINE product fetch failed: {e}") from e
     finally:
         client.close()
 
@@ -52,7 +58,7 @@ async def preview_products(store: ShoplineStore = Depends(get_merchant_from_head
 
 
 @router.post("/products")
-async def sync_products(
+def sync_products(
     store: ShoplineStore = Depends(get_merchant_from_header),
     db: Session = Depends(get_db),
 ):
@@ -62,14 +68,17 @@ async def sync_products(
 
 
 @router.get("/orders/preview")
-async def preview_orders(store: ShoplineStore = Depends(get_merchant_from_header)):
+def preview_orders(
+    store: ShoplineStore = Depends(get_merchant_from_header),
+    db: Session = Depends(get_db),
+):
     """Live read-only fetch of orders (verifies scope + endpoint + response shape)."""
-    client = ShoplineClient(store.shop_handle, store.access_token)
+    client = open_store_client(db, store)
     try:
         raw = client.get("/orders.json", params={"limit": 5})
     except Exception as e:
         logger.error("SHOPLINE order fetch failed for %s: %s", store.merchant_id, e)
-        raise HTTPException(status_code=502, detail=f"SHOPLINE order fetch failed: {e}")
+        raise HTTPException(status_code=502, detail=f"SHOPLINE order fetch failed: {e}") from e
     finally:
         client.close()
     orders = raw.get("orders") or (raw.get("data") or {}).get("orders") or []
@@ -82,7 +91,7 @@ async def preview_orders(store: ShoplineStore = Depends(get_merchant_from_header
 
 
 @router.post("/orders")
-async def sync_orders(
+def sync_orders(
     store: ShoplineStore = Depends(get_merchant_from_header),
     db: Session = Depends(get_db),
 ):
@@ -92,7 +101,7 @@ async def sync_orders(
 
 
 @router.post("/content")
-async def sync_content(
+def sync_content(
     store: ShoplineStore = Depends(get_merchant_from_header),
     db: Session = Depends(get_db),
 ):
@@ -102,7 +111,7 @@ async def sync_content(
 
 
 @router.post("/webhooks/register")
-async def register_store_webhooks(
+def register_store_webhooks(
     store: ShoplineStore = Depends(get_merchant_from_header),
     db: Session = Depends(get_db),
 ):

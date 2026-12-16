@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 from app.config import settings
 from app.database import init_db
 from app.routers import oauth, webhooks, sync, diagnostics, orders
+from app.services.store_tokens import StoreNeedsReauth
 import logging
 import secrets
 
@@ -88,6 +89,17 @@ async def api_key_middleware(request: Request, call_next):
         return JSONResponse(status_code=403, content={"detail": "Invalid API Key"})
 
     return await call_next(request)
+
+
+@app.exception_handler(StoreNeedsReauth)
+async def store_needs_reauth_handler(request: Request, exc: StoreNeedsReauth):
+    """Token refresh failed permanently: tell the caller to send the merchant
+    back through OAuth instead of surfacing a generic 500/502."""
+    return JSONResponse(
+        status_code=409,
+        content={"detail": "SHOPLINE store needs re-authorization. Reconnect via OAuth.",
+                 "needs_reauth": True},
+    )
 
 
 app.include_router(oauth.router)
