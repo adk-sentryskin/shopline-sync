@@ -16,6 +16,10 @@ from app.services.store_tokens import open_store_client
 
 logger = logging.getLogger(__name__)
 
+# SHOPLINE list endpoints cap `limit` at 100 (orders.json 422s above it with
+# "the query result max size is 100"); products follow the same cap.
+MAX_PAGE_LIMIT = 100
+
 _embedding_service = None
 
 
@@ -50,8 +54,12 @@ def upsert_product(
     store: ShoplineStore,
     raw: dict,
     precomputed_embedding: Optional[List[float]] = None,
+    commit: bool = True,
 ) -> None:
-    """Insert or update one product (idempotent on merchant_id + shopline_product_id)."""
+    """Insert or update one product (idempotent on merchant_id + shopline_product_id).
+
+    ``commit=False`` leaves the transaction open so a caller can batch a page.
+    """
     data = parse_shopline_product(raw)
     data["store_id"] = store.id
     data["merchant_id"] = store.merchant_id
@@ -85,7 +93,8 @@ def upsert_product(
         set_=update_cols,
     )
     db.execute(stmt)
-    db.commit()
+    if commit:
+        db.commit()
 
 
 def sync_products(db: Session, store: ShoplineStore, products: List[dict]) -> Dict:
@@ -116,20 +125,39 @@ def sync_products(db: Session, store: ShoplineStore, products: List[dict]) -> Di
                     stats["embedding_failed_count"], len(products),
                 )
 
-    for raw in products:
-        pid = str(raw.get("id"))
+    pids = [str(p.get("id")) for p in products]
+    existing = {
+        row[0] for row in
+        db.query(ShoplineProduct.shopline_product_id)
+        .filter(
+            ShoplineProduct.merchant_id == store.merchant_id,
+            ShoplineProduct.shopline_product_id.in_(set(pids)),
+        )
+        .all()
+    }
+
+    def _count_ok(pid: str) -> None:
+        stats["synced_count"] += 1
+        stats["updated_count" if pid in existing else "created_count"] += 1
+
+    # One transaction per page. If any row fails, the whole page rolls back and
+    # is replayed row by row so one bad product can't block the other 99.
+    try:
+        for raw, pid in zip(products, pids, strict=True):
+            upsert_product(db, store, raw, precomputed_embedding=embeddings_map.get(pid), commit=False)
+        db.commit()
+        for pid in pids:
+            _count_ok(pid)
+        return stats
+    except Exception as e:
+        db.rollback()
+        logger.warning("SHOPLINE product page upsert failed (%s); retrying %d rows individually",
+                       e, len(products))
+
+    for raw, pid in zip(products, pids, strict=True):
         try:
-            existing = (
-                db.query(ShoplineProduct.id)
-                .filter(
-                    ShoplineProduct.merchant_id == store.merchant_id,
-                    ShoplineProduct.shopline_product_id == pid,
-                )
-                .first()
-            )
             upsert_product(db, store, raw, precomputed_embedding=embeddings_map.get(pid))
-            stats["synced_count"] += 1
-            stats["updated_count" if existing else "created_count"] += 1
+            _count_ok(pid)
         except Exception as e:
             stats["failed_count"] += 1
             logger.error("Error syncing SHOPLINE product %s: %s", pid, e)
@@ -138,12 +166,13 @@ def sync_products(db: Session, store: ShoplineStore, products: List[dict]) -> Di
     return stats
 
 
-def full_sync(db: Session, store: ShoplineStore, page_limit: int = 200, max_pages: int = 100) -> Dict:
+def full_sync(db: Session, store: ShoplineStore, page_limit: int = MAX_PAGE_LIMIT, max_pages: int = 100) -> Dict:
     """Fetch ALL products from SHOPLINE (paginated) and sync them.
 
-    ⚠️ SHOPLINE pagination isn't fully documented. We page with limit+page and
-    stop when a page returns fewer than `limit`. Verify cursor semantics at scale.
+    Page-number pagination: stop on an empty page, a short page (< limit), or
+    max_pages. See CLAUDE.md for the unverified cursor-semantics caveat.
     """
+    page_limit = min(page_limit, MAX_PAGE_LIMIT)
     total = {"status": "completed", "total_products": 0, "synced_count": 0,
              "created_count": 0, "updated_count": 0, "failed_count": 0,
              "embedding_failed_count": 0, "pages_fetched": 0}
