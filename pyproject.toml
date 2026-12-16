@@ -23,10 +23,11 @@ ignore = [
     "UP007",  # Optional[X] vs X | None: churn without benefit
     "UP006",  # List/Dict vs list/dict: churn without benefit
     "UP035",  # typing.List import deprecation: same
+    "UP038",  # isinstance(x, A | B): deprecated in ruff itself (slower at runtime)
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S105", "S106", "S108", "S311", "S603"]
+"tests/**" = ["S105", "S106", "S107", "S108", "S311", "S603"]
 "scripts/**" = ["S603", "S607"]
 # Imports requests.exceptions only to *catch* google-auth's transport errors.
 "app/services/embedding_service.py" = ["TID251"]
