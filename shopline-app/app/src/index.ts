@@ -4,7 +4,6 @@ import shopline from './shopline';
 import { readFileSync } from 'fs';
 import serveStatic from 'serve-static';
 import { webhooksController } from './controller/webhook';
-import createProductController from './controller/product/create';
 
 const PORT = parseInt(process.env.BACKEND_PORT || process.env.PORT, 10);
 
@@ -22,8 +21,6 @@ app.post('/api/webhooks', express.text({ type: '*/*' }), webhooksController());
 
 // api path for frontend/vite.config
 app.use('/api/*', express.text({ type: '*/*' }), shopline.validateAuthentication());
-
-app.get('/api/products/create', createProductController);
 
 app.use(express.json());
 
