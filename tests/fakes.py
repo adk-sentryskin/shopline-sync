@@ -44,6 +44,9 @@ class FakeSession:
     def query(self, *a):
         return FakeQuery(self)
 
+    def execute(self, stmt):
+        self.statements = getattr(self, "statements", []) + [str(stmt)]
+
     def commit(self):
         self.commits += 1
 

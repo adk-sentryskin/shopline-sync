@@ -19,15 +19,20 @@ from datetime import UTC, datetime, timedelta
 from typing import Callable, Optional
 
 import httpx
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.models import STORE_ACTIVE, STORE_NEEDS_REAUTH, ShoplineStore
+from app.models import STORE_ACTIVE, STORE_DISCONNECTED, STORE_NEEDS_REAUTH, ShoplineStore
 from app.services import shopline_oauth
 from app.services.shopline_client import ShoplineClient
 
 logger = logging.getLogger(__name__)
 
 REFRESH_WINDOW = timedelta(minutes=10)
+# Bound the wait for another worker's refresh. Longer than the refresh HTTP
+# timeout (15s, shopline_oauth._post_signed) so a normal concurrent refresh
+# completes, short enough that a stuck one can't pin threads/connections forever.
+LOCK_TIMEOUT = "20s"
 
 
 class StoreNeedsReauth(Exception):
@@ -66,11 +71,11 @@ def _still_usable(store: ShoplineStore, now: datetime) -> bool:
 
 
 def _is_permanent(exc: Exception) -> bool:
-    """4xx (except 429) or a SHOPLINE error code: retrying won't help."""
-    if isinstance(exc, httpx.HTTPStatusError):
-        code = exc.response.status_code
-        return 400 <= code < 500 and code != 429
-    return isinstance(exc, (ValueError, KeyError))
+    """Only an explicit auth rejection (HTTP 401/403) of the refresh call means
+    the merchant must reconnect. Everything else — other 4xx, SHOPLINE error
+    codes, unparsable bodies, a missing token — may be transient or our own bug
+    (the refresh body is unconfirmed), and must not lock merchants out."""
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403)
 
 
 def get_valid_access_token(
@@ -86,19 +91,25 @@ def get_valid_access_token(
 
     ``force`` (after a 401) refreshes even if the clock says the token is fine,
     unless another worker already rotated it away from ``rejected_token``.
-    Commits ``db`` when it takes the row lock (that is what releases it).
     Raises StoreNeedsReauth when the merchant must reconnect.
+
+    Session contract: when a refresh is needed this locks the store row in the
+    caller's session and then commits (or rolls back) that session — that is
+    what releases the lock. Call it with no unflushed/uncommitted work pending.
     """
     refresh = refresh or shopline_oauth.refresh_access_token
     now = now or (lambda: datetime.now(UTC))
 
     if store.is_active == STORE_NEEDS_REAUTH:
         raise StoreNeedsReauth(store.merchant_id)
+    if store.is_active == STORE_DISCONNECTED:
+        raise StoreNeedsReauth(store.merchant_id)
     token = store.access_token
     if token and not force and not _needs_refresh(store, now()):
         return token
 
     # Serialize refreshes for this store across workers/instances.
+    db.execute(text(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'"))
     locked = (
         db.query(ShoplineStore)
         .filter(ShoplineStore.id == store.id)
@@ -107,7 +118,8 @@ def get_valid_access_token(
         .one()
     )
     token = locked.access_token
-    if locked.is_active == STORE_NEEDS_REAUTH:
+    if locked.is_active in (STORE_NEEDS_REAUTH, STORE_DISCONNECTED):
+        # Disconnected while we waited: never resurrect it with a fresh token.
         db.commit()
         raise StoreNeedsReauth(locked.merchant_id)
     if token and (token != rejected_token if force else not _needs_refresh(locked, now())):
@@ -142,14 +154,15 @@ def get_valid_access_token(
 
 
 def open_store_client(db: Session, store: ShoplineStore, **client_kwargs) -> ShoplineClient:
-    """A ShoplineClient for ``store`` with a fresh token and 401 -> refresh-once."""
+    """A ShoplineClient for ``store`` with a fresh token and 401 -> refresh-once.
+
+    If that forced refresh fails permanently, StoreNeedsReauth propagates out of
+    the client call (-> 409 via app.main) rather than a bare 401.
+    """
     token = get_valid_access_token(db, store)
 
     def _on_unauthorized(rejected: str) -> Optional[str]:
-        try:
-            return get_valid_access_token(db, store, force=True, rejected_token=rejected)
-        except StoreNeedsReauth:
-            return None
+        return get_valid_access_token(db, store, force=True, rejected_token=rejected)
 
     return ShoplineClient(store.shop_handle, token, on_unauthorized=_on_unauthorized, **client_kwargs)
 

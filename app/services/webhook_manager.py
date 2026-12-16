@@ -17,6 +17,7 @@ from the Admin API path version). SHOPLINE retired every version before
 must be migrated: re-run registration for each store (POST /api/sync/webhooks/register).
 """
 import logging
+from collections import defaultdict
 from typing import Dict, List
 
 from sqlalchemy.orm import Session
@@ -63,10 +64,15 @@ def _create(client: ShoplineClient, topic: str, address: str, version: str):
 def register_webhooks(db: Session, store: ShoplineStore) -> Dict:
     """Subscribe the store to WEBHOOK_TOPICS at the configured api_version.
 
-    Idempotent: a subscription for our address on the right version is adopted;
-    one on any other version (or with no version reported) is deleted and
-    recreated. If the delete fails the old subscription is left in place and
-    the topic is reported under "failed".
+    Per topic (subscriptions for our address only):
+      * one on the configured version (or, failing that, one whose version the
+        list doesn't report) is adopted; any on another version are deleted;
+      * if only other-version ones exist, they are deleted and a new one is
+        created (delete first: SHOPLINE, like Shopify, is expected to reject a
+        second subscription for the same topic+address).
+    A failed delete leaves the old subscription and reports the topic "failed".
+    A create that fails after a delete marks the tracked row inactive and
+    reports "failed" — re-run registration to recover.
     """
     address = _callback_address()
     version = settings.SHOPLINE_WEBHOOK_API_VERSION
@@ -74,33 +80,58 @@ def register_webhooks(db: Session, store: ShoplineStore) -> Dict:
               "address": address, "api_version": version}
     client = open_store_client(db, store)
     try:
-        existing = _list_existing(client)
-        by_topic = {w.get("topic"): w for w in existing if w.get("address") == address}
+        by_topic: Dict[str, List[dict]] = defaultdict(list)
+        for w in _list_existing(client):
+            if w.get("address") == address:
+                by_topic[w.get("topic")].append(w)
 
         for topic in WEBHOOK_TOPICS:
+            subs = by_topic.get(topic, [])
+            current = [w for w in subs if w.get("api_version") == version]
+            unknown = [w for w in subs if not w.get("api_version")]
+            stale = [w for w in subs if w.get("api_version") and w.get("api_version") != version]
+            keep = (current or unknown or [None])[0]
+            deleted = False
             try:
-                current = by_topic.get(topic)
-                if current and current.get("api_version") == version:
-                    _track(db, store, topic, current.get("id"))
+                for w in stale:
+                    logger.info("Migrating SHOPLINE webhook %s for %s: api_version %s -> %s",
+                                topic, store.merchant_id, w.get("api_version"), version)
+                    client.delete(f"/webhooks/{w.get('id')}.json")
+                    deleted = True
+                if keep is not None:
+                    if keep.get("api_version") != version:
+                        logger.warning("SHOPLINE webhook %s for %s reports no api_version; adopted as-is",
+                                       topic, store.merchant_id)
+                    _track(db, store, topic, keep.get("id"))
                     result["adopted"].append(topic)
                     continue
-                if current:
-                    logger.info("Migrating SHOPLINE webhook %s for %s: api_version %s -> %s",
-                                topic, store.merchant_id, current.get("api_version"), version)
-                    client.delete(f"/webhooks/{current.get('id')}.json")
                 sub_id = _create(client, topic, address, version)
                 _track(db, store, topic, sub_id)
-                result["migrated" if current else "registered"].append(topic)
+                result["migrated" if deleted else "registered"].append(topic)
             except Exception as e:
                 logger.warning("Failed to register SHOPLINE webhook %s for %s: %s",
                                topic, store.merchant_id, e)
                 result["failed"].append(topic)
+                if deleted and keep is None:
+                    _mark_inactive(db, store, topic)
     finally:
         client.close()
     logger.info("SHOPLINE webhook registration for %s: %d new, %d migrated, %d adopted, %d failed",
                 store.merchant_id, len(result["registered"]), len(result["migrated"]),
                 len(result["adopted"]), len(result["failed"]))
     return result
+
+
+def _mark_inactive(db: Session, store: ShoplineStore, topic: str) -> None:
+    """The subscription was deleted but not recreated: don't claim it's active."""
+    try:
+        (db.query(ShoplineWebhook)
+         .filter(ShoplineWebhook.merchant_id == store.merchant_id, ShoplineWebhook.topic == topic)
+         .update({"status": "inactive"}))
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        logger.warning("Could not mark SHOPLINE webhook %s inactive for %s: %s", topic, store.merchant_id, e)
 
 
 def _track(db: Session, store: ShoplineStore, topic: str, subscription_id) -> None:

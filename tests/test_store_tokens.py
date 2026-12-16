@@ -8,7 +8,7 @@ from datetime import timedelta
 import httpx
 import pytest
 
-from app.models import STORE_ACTIVE, STORE_NEEDS_REAUTH
+from app.models import STORE_ACTIVE, STORE_DISCONNECTED, STORE_NEEDS_REAUTH
 from app.services import store_tokens as st
 from tests.fakes import NOW, FakeSession, make_store
 
@@ -111,6 +111,62 @@ def test_permanent_refresh_failure_on_expired_token_marks_needs_reauth():
     assert store.is_active == STORE_NEEDS_REAUTH and db.commits == 1
 
 
+@pytest.mark.parametrize("exc", [
+    ValueError("SHOPLINE error: 500 system busy"),  # non-200 body code
+    ValueError("Expecting value"),                  # unparsable body (JSONDecodeError)
+    _http_error(400),                               # e.g. our unconfirmed request shape
+    _http_error(429),
+])
+def test_non_auth_refresh_failures_never_mark_needs_reauth(exc):
+    store = make_store(expires_in=timedelta(minutes=-1))
+    db = FakeSession(store)
+    refresh, _ = _refresher(exc=exc)
+    with pytest.raises(type(exc)):
+        st.get_valid_access_token(db, store, refresh=refresh, now=lambda: NOW)
+    assert store.is_active == STORE_ACTIVE and db.rollbacks == 1
+
+
+def test_refresh_returning_no_token_is_not_permanent():
+    store = make_store(expires_in=timedelta(minutes=-1))
+    db = FakeSession(store)
+    with pytest.raises(ValueError):
+        st.get_valid_access_token(db, store, refresh=lambda h: {"access_token": None}, now=lambda: NOW)
+    assert store.is_active == STORE_ACTIVE
+
+
+def test_store_disconnected_while_waiting_for_lock_is_not_resurrected():
+    store = make_store(expires_in=timedelta(minutes=5))
+    db = FakeSession(store)
+
+    class DisconnectingQuery:
+        def filter(self, *a):
+            return self
+
+        def populate_existing(self):
+            store.is_active = STORE_DISCONNECTED
+            store.access_token = None
+            return self
+
+        def with_for_update(self):
+            return self
+
+        def one(self):
+            return store
+
+    db.query = lambda *a: DisconnectingQuery()
+    refresh, calls = _refresher()
+    with pytest.raises(st.StoreNeedsReauth):
+        st.get_valid_access_token(db, store, refresh=refresh, now=lambda: NOW)
+    assert calls == [] and store.is_active == STORE_DISCONNECTED and store.access_token is None
+
+
+def test_lock_wait_is_bounded():
+    store = make_store(expires_in=timedelta(minutes=5))
+    db = FakeSession(store)
+    st.get_valid_access_token(db, store, refresh=_refresher()[0], now=lambda: NOW)
+    assert any("lock_timeout" in q for q in db.statements)
+
+
 def test_transient_refresh_failure_on_expired_token_raises_without_marking():
     store = make_store(expires_in=timedelta(minutes=-1))
     db = FakeSession(store)
@@ -140,3 +196,15 @@ def test_open_store_client_refreshes_once_on_401(monkeypatch):
     client = st.open_store_client(db, store, client=httpx.Client(transport=httpx.MockTransport(handler)))
     assert client.list_products(limit=1) == {"products": []}
     assert seen == ["Bearer tok-old", "Bearer tok-2"] and calls == ["shop"]
+
+
+def test_open_store_client_401_with_dead_refresh_raises_needs_reauth(monkeypatch):
+    store = make_store(expires_in=timedelta(days=3650))
+    db = FakeSession(store)
+    refresh, _ = _refresher(exc=_http_error(401))
+    monkeypatch.setattr(st.shopline_oauth, "refresh_access_token", refresh)
+    client = st.open_store_client(
+        db, store, client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(401))))
+    with pytest.raises(st.StoreNeedsReauth):
+        client.list_products(limit=1)
+    assert store.is_active == STORE_NEEDS_REAUTH

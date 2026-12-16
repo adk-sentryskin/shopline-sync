@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.middleware.auth import get_merchant_from_header
 from app.models import ShoplineStore
-from app.services.store_tokens import open_store_client
+from app.services.store_tokens import StoreNeedsReauth, open_store_client
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/sync", tags=["sync"])
@@ -35,6 +35,8 @@ def preview_products(
     client = open_store_client(db, store)
     try:
         raw = client.list_products(limit=5)
+    except StoreNeedsReauth:
+        raise  # -> 409 (app.main), not a 502
     except Exception as e:
         logger.error("SHOPLINE product fetch failed for %s: %s", store.merchant_id, e)
         raise HTTPException(status_code=502, detail=f"SHOPLINE product fetch failed: {e}") from e
@@ -76,6 +78,8 @@ def preview_orders(
     client = open_store_client(db, store)
     try:
         raw = client.get("/orders.json", params={"limit": 5})
+    except StoreNeedsReauth:
+        raise  # -> 409 (app.main), not a 502
     except Exception as e:
         logger.error("SHOPLINE order fetch failed for %s: %s", store.merchant_id, e)
         raise HTTPException(status_code=502, detail=f"SHOPLINE order fetch failed: {e}") from e

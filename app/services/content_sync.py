@@ -13,7 +13,7 @@ from typing import Dict, List
 from sqlalchemy.orm import Session
 
 from app.models import ShoplineStore
-from app.services.store_tokens import open_store_client
+from app.services.store_tokens import StoreNeedsReauth, open_store_client
 from app.services.document_sync import sync_documents, strip_html
 
 logger = logging.getLogger(__name__)
@@ -58,6 +58,8 @@ def full_sync(db: Session, store: ShoplineStore) -> Dict:
         total["synced_count"] = stats["synced_count"]
         total["failed_count"] = stats["failed_count"]
         total["embedding_failed_count"] = stats["embedding_failed_count"]
+    except StoreNeedsReauth:
+        raise  # merchant must reconnect -> 409 (app.main)
     except Exception as e:
         total["status"] = "partial" if total["synced_count"] else "failed"
         total["error"] = str(e)

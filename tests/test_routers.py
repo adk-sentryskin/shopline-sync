@@ -62,3 +62,16 @@ def test_blocking_endpoints_are_sync_defs():
                sync.preview_products, sync.preview_orders, diagnostics.probe, diagnostics.post_probe,
                oauth.oauth_callback, orders.attribution_summary, orders.get_attributed_orders):
         assert not inspect.iscoroutinefunction(fn), fn.__name__
+
+
+def test_needs_reauth_raised_mid_request_is_409_not_502(monkeypatch):
+    class DeadClient:
+        def list_products(self, **k):
+            raise StoreNeedsReauth("m1")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(sync, "open_store_client", lambda db, store: DeadClient())
+    r = _client(make_store()).get("/api/sync/products/preview", headers=HEADERS)
+    assert r.status_code == 409

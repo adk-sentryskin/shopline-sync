@@ -11,6 +11,7 @@ OLD = "v2024" + "0601"  # pre-v20250301: retired 2026-09-30
 class TrackingDB:
     def __init__(self):
         self.tracked = []
+        self.inactive = []
 
 
 @pytest.fixture
@@ -22,6 +23,7 @@ def setup(monkeypatch):
         monkeypatch.setattr(wm, "open_store_client", lambda db, store: fake)
         db = TrackingDB()
         monkeypatch.setattr(wm, "_track", lambda db_, store, topic, sid: db.tracked.append((topic, sid)))
+        monkeypatch.setattr(wm, "_mark_inactive", lambda db_, store, topic: db.inactive.append(topic))
         return wm.register_webhooks(db, make_store()), fake, db
 
     return run, address
@@ -83,3 +85,34 @@ def test_other_address_subscriptions_are_left_alone(setup):
     existing = [{"id": "x", "topic": "products/update", "address": "https://other/app", "api_version": OLD}]
     _, fake, _ = run(existing)
     assert not any(c[0] == "DELETE" for c in fake.calls)
+
+
+def test_subscription_without_reported_version_is_adopted_not_churned(setup):
+    run, address = setup
+    result, fake, _ = run([{"id": "u1", "topic": "orders/create", "address": address}])
+    assert "orders/create" in result["adopted"]
+    assert not any(c[0] in ("DELETE", "POST") and "orders/create" in str(c) for c in fake.calls)
+
+
+def test_duplicate_topic_keeps_current_and_deletes_stale(setup):
+    run, address = setup
+    existing = [
+        {"id": "new", "topic": "products/delete", "address": address,
+         "api_version": settings.SHOPLINE_WEBHOOK_API_VERSION},
+        {"id": "old", "topic": "products/delete", "address": address, "api_version": OLD},
+    ]
+    result, fake, db = run(existing)
+    assert ("DELETE", "/webhooks/old.json", None) in fake.calls
+    assert ("products/delete", "new") in db.tracked and "products/delete" in result["adopted"]
+
+
+def test_create_failure_after_delete_marks_tracked_row_inactive(setup, monkeypatch):
+    run, address = setup
+
+    def fail_post(self, path, json_body=None):
+        raise RuntimeError("create rejected")
+
+    monkeypatch.setattr(FakeShoplineClient, "post", fail_post)
+    existing = [{"id": "old-1", "topic": "orders/cancelled", "address": address, "api_version": OLD}]
+    result, _, db = run(existing)
+    assert "orders/cancelled" in result["failed"] and "orders/cancelled" in db.inactive

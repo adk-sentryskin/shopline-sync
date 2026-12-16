@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import ShoplineProduct, ShoplineStore
-from app.services.store_tokens import open_store_client
+from app.services.store_tokens import StoreNeedsReauth, open_store_client
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +139,7 @@ def sync_products(db: Session, store: ShoplineStore, products: List[dict]) -> Di
     def _count_ok(pid: str) -> None:
         stats["synced_count"] += 1
         stats["updated_count" if pid in existing else "created_count"] += 1
+        existing.add(pid)  # a repeat of the same id in this page is an update
 
     # One transaction per page. If any row fails, the whole page rolls back and
     # is replayed row by row so one bad product can't block the other 99.
@@ -197,6 +198,8 @@ def full_sync(db: Session, store: ShoplineStore, page_limit: int = MAX_PAGE_LIMI
             if len(products) < page_limit:
                 break
             page += 1
+    except StoreNeedsReauth:
+        raise  # merchant must reconnect -> 409 (app.main)
     except Exception as e:
         total["status"] = "partial" if total["synced_count"] else "failed"
         total["error"] = str(e)

@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.models import ShoplineOrder, ShoplineStore
-from app.services.store_tokens import open_store_client
+from app.services.store_tokens import StoreNeedsReauth, open_store_client
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +87,8 @@ def full_sync(db: Session, store: ShoplineStore, page_limit: int = 100, max_page
             if len(orders) < page_limit:
                 break
             page += 1
+    except StoreNeedsReauth:
+        raise  # merchant must reconnect -> 409 (app.main)
     except Exception as e:
         total["status"] = "partial" if total["synced_count"] else "failed"
         total["error"] = str(e)
