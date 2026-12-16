@@ -4,8 +4,9 @@ Every POST route must reject a missing/invalid X-Shopline-Hmac-Sha256 with 401
 and never process it; a valid signature gets 200. WEBHOOK_VERIFY_STRICT=false is
 an escape hatch that accepts (and processes) invalid signatures.
 
-TestClient is used without ``with`` so the lifespan (DB init) never runs, and
-process_webhook is replaced by a recorder so nothing touches the DB.
+TestClient is used without ``with`` so the lifespan (DB init) never runs;
+process_webhook and the gdpr.* handlers are replaced by recorders and get_db is
+overridden, so nothing touches the DB. A rejected request must record nothing.
 """
 import hashlib
 import hmac
@@ -17,13 +18,17 @@ from fastapi.testclient import TestClient
 
 import app.routers.webhooks as webhooks
 from app.config import Settings, settings
+from app.database import get_db
 from app.main import app
 
 ROUTES = [
     "/api/webhooks/shopline",
+    "/api/webhooks/customers/data_request",
     "/api/webhooks/customers/redact",
+    "/api/webhooks/merchants/redact",
     "/api/webhooks/shop/redact",
 ]
+FAKE_DB = object()
 BODY = json.dumps({"id": 123, "email": "pii-marker@example.com"}).encode()
 TOPIC = "products/update"
 
@@ -50,8 +55,17 @@ def calls(monkeypatch):
     async def _recorder(*args):
         recorded.append(args)
 
+    def _gdpr(name):
+        def _rec(*args):
+            recorded.append((name, *args))
+        return _rec
+
     monkeypatch.setattr(webhooks, "process_webhook", _recorder)
-    return recorded
+    for name in ("process_data_request", "redact_customer", "redact_shop"):
+        monkeypatch.setattr(webhooks.gdpr, name, _gdpr(name))
+    app.dependency_overrides[get_db] = lambda: FAKE_DB
+    yield recorded
+    app.dependency_overrides.pop(get_db, None)
 
 
 @pytest.fixture
@@ -141,3 +155,19 @@ def test_info_log_omits_body_and_headers(client, calls, strict, caplog):
     text = "\n".join(r.getMessage() for r in caplog.records)
     assert "pii-marker" not in text
     assert sig not in text
+
+
+GDPR_BODY = json.dumps({"customer": {"id": 7}, "orders_to_redact": [1001, 1002]}).encode()
+
+
+@pytest.mark.parametrize(("path", "expected"), [
+    ("/api/webhooks/customers/data_request",
+     ("process_data_request", FAKE_DB, "demo-store", json.loads(GDPR_BODY))),
+    ("/api/webhooks/customers/redact", ("redact_customer", FAKE_DB, "demo-store", [1001, 1002])),
+    ("/api/webhooks/merchants/redact", ("redact_shop", FAKE_DB, "demo-store")),
+    ("/api/webhooks/shop/redact", ("redact_shop", FAKE_DB, "demo-store")),
+])
+def test_valid_gdpr_webhook_runs_its_handler(client, calls, strict, path, expected):
+    r = client.post(path, content=GDPR_BODY, headers=_headers(_sign(GDPR_BODY)))
+    assert r.status_code == 200
+    assert calls == [expected]

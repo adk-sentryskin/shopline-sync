@@ -13,8 +13,11 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.database import get_db
+from app.services import gdpr
 from app.services.webhook_processor import process_webhook
 from app.utils.webhook_verification import extract_webhook_topic, verify_webhook
 
@@ -86,19 +89,69 @@ async def receive_shopline_webhook(
 
 
 # --- GDPR mandatory compliance webhooks (required to publish the app) ---
-@router.post("/customers/redact")
-async def gdpr_customer_redact(raw: bytes = Depends(verified_webhook_body)):
-    """GDPR: customer data deletion. HMAC-verified ACK 200.
+# HMAC is verified by ``verified_webhook_body`` (401 on a bad signature, same as
+# every other webhook route). Handlers are plain ``def``: the GDPR work is
+# blocking DB I/O, so FastAPI runs it in the threadpool.
+def _compliance_handle_and_payload(request: Request, raw: bytes) -> tuple[Optional[str], dict]:
+    headers = {k.lower(): v for k, v in request.headers.items()}
+    try:
+        payload = json.loads(raw) if raw else {}
+    except json.JSONDecodeError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    return _extract_handle(headers, payload), payload
 
-    TODO: process the redaction (delete the customer's data) in a background task.
+
+@router.post("/customers/data_request")
+def gdpr_customer_data_request(
+    request: Request,
+    raw: bytes = Depends(verified_webhook_body),
+    db: Session = Depends(get_db),
+):
+    """GDPR: merchant requests a customer's stored data. ACK 200."""
+    handle, payload = _compliance_handle_and_payload(request, raw)
+    gdpr.process_data_request(db, handle, payload)
+    return {"status": "ok"}
+
+
+@router.post("/customers/redact")
+def gdpr_customer_redact(
+    request: Request,
+    raw: bytes = Depends(verified_webhook_body),
+    db: Session = Depends(get_db),
+):
+    """GDPR: delete a customer's personal data (order rows carrying PII). ACK 200."""
+    handle, payload = _compliance_handle_and_payload(request, raw)
+    order_ids = payload.get("orders_to_redact") or payload.get("orders") or []
+    gdpr.redact_customer(db, handle, order_ids)
+    return {"status": "ok"}
+
+
+@router.post("/merchants/redact")
+def gdpr_merchants_redact(
+    request: Request,
+    raw: bytes = Depends(verified_webhook_body),
+    db: Session = Depends(get_db),
+):
+    """SHOPLINE app-uninstall + store data deletion.
+
+    SHOPLINE has no immediate ``app/uninstalled`` topic; it sends ``merchants/redact``
+    ~48h after uninstall (with store_id/store_domain). This is the canonical uninstall
+    signal: delete all of the store's data + deactivate + clear tokens. ACK 200.
     """
+    handle, _payload = _compliance_handle_and_payload(request, raw)
+    gdpr.redact_shop(db, handle)
     return {"status": "ok"}
 
 
 @router.post("/shop/redact")
-async def gdpr_shop_redact(raw: bytes = Depends(verified_webhook_body)):
-    """GDPR: store data deletion. HMAC-verified ACK 200.
-
-    TODO: process the redaction (delete the store's data) in a background task.
-    """
+def gdpr_shop_redact(
+    request: Request,
+    raw: bytes = Depends(verified_webhook_body),
+    db: Session = Depends(get_db),
+):
+    """Alias of ``merchants/redact`` (Shopify topic name), kept for compatibility. ACK 200."""
+    handle, _payload = _compliance_handle_and_payload(request, raw)
+    gdpr.redact_shop(db, handle)
     return {"status": "ok"}

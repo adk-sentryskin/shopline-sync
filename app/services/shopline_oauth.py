@@ -23,10 +23,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import quote, urlencode
 
+import logging
+
 import httpx
 
 from app.config import settings
 from app.utils.signature import signed_headers
+
+logger = logging.getLogger(__name__)
 
 # Refresh this many seconds before the real expiry to avoid edge-of-expiry races.
 TOKEN_REFRESH_SAFETY_SECONDS = 600  # 10 minutes
@@ -158,7 +162,8 @@ def refresh_access_token(handle: str, client: Optional[httpx.Client] = None) -> 
     """
     Refresh the access token for a store (app-credential-signed; no refresh_token).
 
-    ⚠️ Exact request body unconfirmed — sending empty body. Verify at E2E.
+    Endpoint: POST /admin/oauth/token/refresh, auth via appkey/timestamp/sign
+    headers (empty body). Response: accessToken, expireTime, scope.
     """
     url = f"{_store_base_url(handle)}/admin/oauth/token/refresh"
     data = _post_signed(url, {}, client=client)

@@ -180,6 +180,11 @@ def full_sync(db: Session, store: ShoplineStore, page_limit: int = MAX_PAGE_LIMI
 
     client = open_store_client(db, store)
     try:
+        # Self-heal store identity (name + primary domain → public.merchants) so
+        # already-connected stores get backfilled without a reconnect. Best-effort.
+        from app.services import shop_identity
+        shop_identity.backfill_from_client(db, store, client)
+
         page = 1
         while page <= max_pages:
             raw = client.list_products(limit=page_limit, page=page)
