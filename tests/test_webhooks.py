@@ -2,7 +2,8 @@
 
 Every POST route must reject a missing/invalid X-Shopline-Hmac-Sha256 with 401
 and never process it; a valid signature gets 200. WEBHOOK_VERIFY_STRICT=false is
-an escape hatch that accepts (and processes) invalid signatures.
+an escape hatch that acks invalid signatures: /shopline still processes them,
+the destructive GDPR routes do not.
 
 TestClient is used without ``with`` so the lifespan (DB init) never runs;
 process_webhook and the gdpr.* handlers are replaced by recorders and get_db is
@@ -135,6 +136,10 @@ def test_escape_hatch_accepts_invalid_signature(client, calls, monkeypatch, capl
     assert r.status_code == 200
     if path == ROUTES[0]:
         assert calls == [(TOPIC, "demo-store", json.loads(BODY))]
+    else:
+        # GDPR handlers delete data irreversibly: never on an unverified body.
+        assert calls == []
+        assert any("compliance webhook NOT processed" in m for m in caplog.messages)
     assert any("HMAC invalid but accepted" in m for m in caplog.messages)
 
 

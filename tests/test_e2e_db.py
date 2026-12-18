@@ -287,6 +287,22 @@ def test_gdpr_bad_hmac_is_401_and_deletes_nothing(client, pg, two_stores, path, 
     assert _store_row(pg, a).access_token == "tok-live"
 
 
+@pytest.mark.parametrize("path", GDPR_ROUTES)
+def test_escape_hatch_acks_but_never_runs_destructive_gdpr_on_unsigned_body(client, pg, two_stores,
+                                                                            monkeypatch, path):
+    """With WEBHOOK_VERIFY_STRICT=false (the planned first deploy), an unsigned
+    merchants/redact from anyone on the internet must not wipe a store."""
+    monkeypatch.setattr(settings, "WEBHOOK_VERIFY_STRICT", False)
+    a, _ = two_stores
+    before = _counts(pg, "m1")
+    body = json.dumps({"orders_to_redact": ["m1-ord-0"], "customer": {"id": "m1-cust-0"}}).encode()
+    r = client.post(path, content=body, headers=_wh_headers(body, "shop1", sig="0" * 64))
+    assert r.status_code == 200
+    assert _counts(pg, "m1") == before
+    st = _store_row(pg, a)
+    assert st.is_active == STORE_ACTIVE and st.access_token == "tok-live"
+
+
 # ---------------------------------------------------------------------------
 # Product sync over HTTP: pagination, 429, identity backfill
 # ---------------------------------------------------------------------------

@@ -5,7 +5,10 @@ and process in a BackgroundTask. HMAC is base16 hex (X-Shopline-Hmac-Sha256).
 
 Every state-changing route depends on ``verified_webhook_body``: a missing or
 invalid signature gets 401 and is never processed. WEBHOOK_VERIFY_STRICT=false
-is an escape hatch only (log a WARNING and accept) — never in production.
+is a rollout escape hatch: the failure is logged at WARNING and acked 200.
+Product/order webhooks are then still processed (an upsert from SHOPLINE's own
+data is recoverable); the GDPR routes are NOT — an unsigned
+``merchants/redact`` would otherwise let anyone wipe a store by its handle.
 Logs carry topic + validity only; never headers or body (customer PII).
 """
 import json
@@ -35,6 +38,7 @@ async def verified_webhook_body(request: Request) -> bytes:
     raw = await request.body()
     topic = extract_webhook_topic({k.lower(): v for k, v in request.headers.items()})
     valid = verify_webhook(raw, request.headers.get("x-shopline-hmac-sha256"))
+    request.state.webhook_hmac_valid = valid
 
     logger.info("SHOPLINE webhook received topic=%s hmac_valid=%s", topic, valid)
 
@@ -92,6 +96,21 @@ async def receive_shopline_webhook(
 # HMAC is verified by ``verified_webhook_body`` (401 on a bad signature, same as
 # every other webhook route). Handlers are plain ``def``: the GDPR work is
 # blocking DB I/O, so FastAPI runs it in the threadpool.
+def _unverified_compliance(request: Request) -> bool:
+    """True when the escape hatch let an unsigned compliance webhook through.
+
+    Deleting a store's data/tokens is irreversible, so these are acked 200 but
+    never acted on. Genuine deliveries are signed; this only drops forgeries,
+    or real requests when the secret is misconfigured, which the WARNING flags
+    (rerun them by hand once the secret is fixed).
+    """
+    if getattr(request.state, "webhook_hmac_valid", False):
+        return False
+    logger.warning("SHOPLINE compliance webhook NOT processed: HMAC invalid (escape hatch) path=%s",
+                   request.url.path)
+    return True
+
+
 def _compliance_handle_and_payload(request: Request, raw: bytes) -> tuple[Optional[str], dict]:
     headers = {k.lower(): v for k, v in request.headers.items()}
     try:
@@ -110,6 +129,8 @@ def gdpr_customer_data_request(
     db: Session = Depends(get_db),
 ):
     """GDPR: merchant requests a customer's stored data. ACK 200."""
+    if _unverified_compliance(request):
+        return {"status": "ok"}
     handle, payload = _compliance_handle_and_payload(request, raw)
     gdpr.process_data_request(db, handle, payload)
     return {"status": "ok"}
@@ -122,6 +143,8 @@ def gdpr_customer_redact(
     db: Session = Depends(get_db),
 ):
     """GDPR: delete a customer's personal data (order rows carrying PII). ACK 200."""
+    if _unverified_compliance(request):
+        return {"status": "ok"}
     handle, payload = _compliance_handle_and_payload(request, raw)
     order_ids = payload.get("orders_to_redact") or payload.get("orders") or []
     gdpr.redact_customer(db, handle, order_ids)
@@ -140,6 +163,8 @@ def gdpr_merchants_redact(
     ~48h after uninstall (with store_id/store_domain). This is the canonical uninstall
     signal: delete all of the store's data + deactivate + clear tokens. ACK 200.
     """
+    if _unverified_compliance(request):
+        return {"status": "ok"}
     handle, _payload = _compliance_handle_and_payload(request, raw)
     gdpr.redact_shop(db, handle)
     return {"status": "ok"}
@@ -152,6 +177,8 @@ def gdpr_shop_redact(
     db: Session = Depends(get_db),
 ):
     """Alias of ``merchants/redact`` (Shopify topic name), kept for compatibility. ACK 200."""
+    if _unverified_compliance(request):
+        return {"status": "ok"}
     handle, _payload = _compliance_handle_and_payload(request, raw)
     gdpr.redact_shop(db, handle)
     return {"status": "ok"}
