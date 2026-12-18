@@ -14,6 +14,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.models import (
+    STORE_DISCONNECTED,
     ShoplineDocument,
     ShoplineOrder,
     ShoplineProduct,
@@ -62,7 +63,9 @@ def redact_shop(db: Session, handle: str) -> dict:
     }
 
     # Deactivate the store and clear sensitive tokens (mirror /disconnect).
-    store.is_active = 0
+    # STORE_DISCONNECTED makes store_tokens refuse to refresh it, including a
+    # refresh already waiting on the row lock (it re-reads is_active).
+    store.is_active = STORE_DISCONNECTED
     store.access_token = None
     store.refresh_token = None
     db.commit()
