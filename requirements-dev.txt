@@ -1,0 +1,3 @@
+# Dev/CI-only tooling. Production image installs requirements.txt only.
+-r requirements.txt
+ruff==0.8.6

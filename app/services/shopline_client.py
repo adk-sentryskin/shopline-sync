@@ -6,9 +6,24 @@ Confirmed against developer.shopline.com (2026-06-11):
           request signing is only for the OAuth token create/refresh calls)
   Products: GET /products/products.json   (requires read_products scope)
   Rate limit: 20 req/s (HTTP 429 when exceeded).
+
+Retry policy (bounded):
+  * 429 — retried for every method, POST included: a 429 means SHOPLINE refused
+    the request before processing it, so replaying cannot duplicate a write.
+    Waits Retry-After (seconds, capped) or exponential backoff with jitter.
+  * 401 — if the caller supplied ``on_unauthorized`` (see
+    app.services.store_tokens.open_store_client), the token is force-refreshed
+    once and the request replayed. A 401 is also a pre-processing rejection.
+  * Anything else (5xx, timeouts) is NOT retried here: for POST we can't prove
+    the request wasn't processed.
+
+Build clients for a stored store via ``store_tokens.open_store_client`` — never
+read the store's token directly (lint rule TOKEN-VIA-GETTER).
 """
 import logging
-from typing import Optional
+import random
+import time
+from typing import Callable, Optional
 
 import httpx
 
@@ -16,38 +31,81 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
+MAX_RATE_LIMIT_RETRIES = 4
+BACKOFF_BASE_SECONDS = 1.0
+MAX_BACKOFF_SECONDS = 10.0
+
+
+def _retry_after_seconds(resp: httpx.Response, attempt: int) -> float:
+    """Seconds to wait before retrying a 429, bounded by MAX_BACKOFF_SECONDS."""
+    header = resp.headers.get("Retry-After")
+    if header is not None:
+        try:
+            return min(max(float(header), 0.0), MAX_BACKOFF_SECONDS)
+        except ValueError:
+            pass  # HTTP-date form: fall back to exponential backoff
+    backoff = BACKOFF_BASE_SECONDS * (2 ** attempt)
+    return min(backoff + random.uniform(0, BACKOFF_BASE_SECONDS), MAX_BACKOFF_SECONDS)  # noqa: S311 (jitter)
+
 
 class ShoplineClient:
     def __init__(
         self,
         handle: str,
-        access_token: str,
+        token: str,
         version: Optional[str] = None,
         client: Optional[httpx.Client] = None,
+        on_unauthorized: Optional[Callable[[str], Optional[str]]] = None,
+        sleep: Callable[[float], None] = time.sleep,
     ):
         self.handle = handle
-        self.access_token = access_token
+        self._token = token
         self.version = version or settings.SHOPLINE_API_VERSION
         self.base_url = f"https://{handle}.myshopline.com/admin/openapi/{self.version}"
         self._client = client or httpx.Client(timeout=30.0)
         self._owns_client = client is None
+        # Called with the rejected token; returns a fresh one (or None to give up).
+        self._on_unauthorized = on_unauthorized
+        self._sleep = sleep
 
     def _headers(self) -> dict:
         return {
-            "Authorization": f"Bearer {self.access_token}",
+            "Authorization": f"Bearer {self._token}",
             "Content-Type": "application/json; charset=utf-8",
             "accept": "application/json",
         }
 
+    def request(self, method: str, path: str, *, params: Optional[dict] = None,
+                json_body: Optional[dict] = None) -> httpx.Response:
+        url = f"{self.base_url}{path}"
+        refreshed = False
+        rate_limited = 0
+        while True:
+            resp = self._client.request(method, url, headers=self._headers(), params=params, json=json_body)
+            if resp.status_code == 429 and rate_limited < MAX_RATE_LIMIT_RETRIES:
+                wait = _retry_after_seconds(resp, rate_limited)
+                rate_limited += 1
+                logger.warning("SHOPLINE 429 on %s %s (handle=%s); retry %d/%d in %.1fs",
+                               method, path, self.handle, rate_limited, MAX_RATE_LIMIT_RETRIES, wait)
+                self._sleep(wait)
+                continue
+            if resp.status_code == 401 and self._on_unauthorized and not refreshed:
+                refreshed = True
+                new_token = self._on_unauthorized(self._token)
+                if new_token:
+                    self._token = new_token
+                    continue
+            resp.raise_for_status()
+            return resp
+
     def get(self, path: str, params: Optional[dict] = None) -> dict:
-        resp = self._client.get(f"{self.base_url}{path}", headers=self._headers(), params=params)
-        resp.raise_for_status()
-        return resp.json()
+        return self.request("GET", path, params=params).json()
 
     def post(self, path: str, json_body: Optional[dict] = None) -> dict:
-        resp = self._client.post(f"{self.base_url}{path}", headers=self._headers(), json=json_body)
-        resp.raise_for_status()
-        return resp.json()
+        return self.request("POST", path, json_body=json_body).json()
+
+    def delete(self, path: str) -> None:
+        self.request("DELETE", path)
 
     def list_products(self, **params) -> dict:
         """GET the product list. params may include limit / page / since_id etc."""

@@ -97,7 +97,7 @@ def _attributed_orders(db: Session, store: ShoplineStore, window_days: int = WIN
 
 
 @router.get("/scope-status")
-async def order_scope_status(
+def order_scope_status(
     store: ShoplineStore = Depends(get_merchant_from_header),
 ):
     """Whether this merchant can use sales attribution.
@@ -115,7 +115,7 @@ async def order_scope_status(
 
 
 @router.get("/attributed")
-async def get_attributed_orders(
+def get_attributed_orders(
     limit: int = Query(100, ge=1, le=500, description="Max orders to return"),
     offset: int = Query(0, ge=0, description="Pagination offset"),
     store: ShoplineStore = Depends(get_merchant_from_header),
@@ -149,7 +149,7 @@ async def get_attributed_orders(
 
 
 @router.get("/attribution-summary")
-async def attribution_summary(
+def attribution_summary(
     store: ShoplineStore = Depends(get_merchant_from_header),
     db: Session = Depends(get_db),
 ):

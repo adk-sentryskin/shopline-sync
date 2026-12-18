@@ -8,9 +8,10 @@ Confirmed against developer.shopline.com (newer API generation, 2026-06-11).
 The signing key is SHOPLINE_WEBHOOK_SECRET (often equal to the app secret —
 confirm at first real webhook test).
 """
-import hmac
 import hashlib
+import hmac
 from typing import Optional
+
 from app.config import settings
 
 
@@ -25,18 +26,24 @@ def verify_webhook(data: bytes, hmac_header: Optional[str]) -> bool:
     Returns:
         True if the signature is valid, False otherwise.
     """
-    if not hmac_header:
+    secret = settings.SHOPLINE_WEBHOOK_SECRET
+    if not hmac_header or not secret:
         return False
 
     calculated_hmac = hmac.new(
-        settings.SHOPLINE_WEBHOOK_SECRET.encode("utf-8"),
+        secret.encode("utf-8"),
         data,
         hashlib.sha256,
     ).hexdigest()  # base16 hex — NOT base64
 
     # Constant-time compare to avoid timing attacks. Case-insensitive because
     # hex encoding is case-insensitive; normalise both sides to lower.
-    return hmac.compare_digest(calculated_hmac, hmac_header.strip().lower())
+    # Compare bytes: compare_digest raises TypeError on non-ASCII str input,
+    # which would turn a garbage header into a 500 instead of a rejection.
+    return hmac.compare_digest(
+        calculated_hmac.encode("ascii"),
+        hmac_header.strip().lower().encode("utf-8", "replace"),
+    )
 
 
 def extract_webhook_topic(headers: dict) -> Optional[str]:

@@ -13,8 +13,7 @@ from typing import Dict, List
 from sqlalchemy.orm import Session
 
 from app.models import ShoplineStore
-from app.services.shopline_client import ShoplineClient
-from app.services.shopline_oauth import ensure_fresh_token
+from app.services.store_tokens import StoreNeedsReauth, open_store_client
 from app.services.document_sync import sync_documents, strip_html
 
 logger = logging.getLogger(__name__)
@@ -36,8 +35,8 @@ def _normalize_article(raw: dict) -> dict:
 def full_sync(db: Session, store: ShoplineStore) -> Dict:
     """List blogs -> list each blog's articles -> embed + upsert as documents."""
     total = {"status": "completed", "blogs": 0, "articles": 0,
-             "synced_count": 0, "failed_count": 0}
-    client = ShoplineClient(store.shop_handle, ensure_fresh_token(db, store))
+             "synced_count": 0, "failed_count": 0, "embedding_failed_count": 0}
+    client = open_store_client(db, store)
     try:
         blogs_resp = client.get("/store/blogs.json")
         blogs = blogs_resp.get("blogs") or []
@@ -58,6 +57,9 @@ def full_sync(db: Session, store: ShoplineStore) -> Dict:
         stats = sync_documents(db, store, docs)
         total["synced_count"] = stats["synced_count"]
         total["failed_count"] = stats["failed_count"]
+        total["embedding_failed_count"] = stats["embedding_failed_count"]
+    except StoreNeedsReauth:
+        raise  # merchant must reconnect -> 409 (app.main)
     except Exception as e:
         total["status"] = "partial" if total["synced_count"] else "failed"
         total["error"] = str(e)

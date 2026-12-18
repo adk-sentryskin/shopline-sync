@@ -82,14 +82,26 @@ def upsert_document(db: Session, store: ShoplineStore, doc: dict,
 
 def sync_documents(db: Session, store: ShoplineStore, docs: List[dict]) -> Dict:
     """Batch-embed and upsert a list of normalized docs."""
-    stats = {"synced_count": 0, "failed_count": 0, "total": len(docs)}
+    stats = {"synced_count": 0, "failed_count": 0, "embedding_failed_count": 0, "total": len(docs)}
     if not docs:
         return stats
 
+    texts = [doc_text(d) for d in docs]
     embeddings = [None] * len(docs)
     svc = get_embedding_service()
     if svc:
-        embeddings = svc.generate_embeddings_batch([doc_text(d) for d in docs])
+        embeddings = svc.generate_embeddings_batch(texts)
+        # A doc with real text but no vector means the embedding call failed, so
+        # it upserts unsearchable. Counting it as a clean sync hides that.
+        stats["embedding_failed_count"] = sum(
+            1 for text, emb in zip(texts, embeddings) if emb is None and text.strip()
+        )
+        if stats["embedding_failed_count"]:
+            logger.warning(
+                "%d/%d SHOPLINE docs upserted without an embedding "
+                "(invisible to semantic search until re-synced)",
+                stats["embedding_failed_count"], len(docs),
+            )
 
     for doc, emb in zip(docs, embeddings):
         try:
