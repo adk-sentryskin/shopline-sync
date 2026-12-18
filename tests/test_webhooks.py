@@ -168,7 +168,7 @@ GDPR_BODY = json.dumps({"customer": {"id": 7}, "orders_to_redact": [1001, 1002]}
 @pytest.mark.parametrize(("path", "expected"), [
     ("/api/webhooks/customers/data_request",
      ("process_data_request", FAKE_DB, "demo-store", json.loads(GDPR_BODY))),
-    ("/api/webhooks/customers/redact", ("redact_customer", FAKE_DB, "demo-store", [1001, 1002])),
+    ("/api/webhooks/customers/redact", ("redact_customer", FAKE_DB, "demo-store", [1001, 1002], 7)),
     ("/api/webhooks/merchants/redact", ("redact_shop", FAKE_DB, "demo-store")),
     ("/api/webhooks/shop/redact", ("redact_shop", FAKE_DB, "demo-store")),
 ])

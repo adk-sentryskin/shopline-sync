@@ -255,11 +255,39 @@ def test_shop_redact_deletes_only_that_store_and_clears_tokens(client, pg, two_s
     assert kept.is_active == STORE_ACTIVE and kept.access_token == "tok-live"
 
 
+def test_customer_redact_deletes_named_orders_by_shopline_order_id(client, pg, two_stores):
+    """SHOPLINE's orders_to_redact carries order *ids*; we key rows on the
+    order *name* (#1001). Both must resolve to the same rows, and only for the
+    signing store."""
+    body = json.dumps({"customer": {"id": "someone-else"},
+                       "orders_to_redact": ["m1-ord-0", "m1-ord-2", "m2-ord-0"]}).encode()
+    r = client.post("/api/webhooks/customers/redact", content=body, headers=_wh_headers(body, "shop1"))
+    assert r.status_code == 200
+    with pg.connect() as conn:
+        left = sorted(conn.execute(text(
+            "SELECT merchant_id || ':' || (raw_data->>'id') FROM shopline_sync.shopline_orders")).scalars())
+    assert left == ["m1:m1-ord-1", "m2:m2-ord-0", "m2:m2-ord-1", "m2:m2-ord-2"]
+    assert _counts(pg, "m1")["shopline_products"] == 2  # only orders are touched
+
+
 def test_customer_redact_by_order_name_still_works(client, pg, two_stores):
     body = json.dumps({"orders_to_redact": ["#1002"]}).encode()
     r = client.post("/api/webhooks/customers/redact", content=body, headers=_wh_headers(body, "shop1"))
     assert r.status_code == 200
     assert _counts(pg, "m1")["shopline_orders"] == 2
+    assert _counts(pg, "m2")["shopline_orders"] == 3
+
+
+def test_customer_redact_removes_all_orders_of_that_customer(client, pg, two_stores):
+    """A customer's PII lives in every order they placed, named or not."""
+    body = json.dumps({"customer": {"id": "m1-cust-0", "email": "c0@example.com"},
+                       "orders_to_redact": []}).encode()
+    r = client.post("/api/webhooks/customers/redact", content=body, headers=_wh_headers(body, "shop1"))
+    assert r.status_code == 200
+    with pg.connect() as conn:
+        left = sorted(conn.execute(text(
+            "SELECT raw_data->>'id' FROM shopline_sync.shopline_orders WHERE merchant_id = 'm1'")).scalars())
+    assert left == ["m1-ord-1"]  # ord-0 and ord-2 belong to cust-0
     assert _counts(pg, "m2")["shopline_orders"] == 3
 
 

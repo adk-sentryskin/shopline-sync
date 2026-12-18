@@ -147,7 +147,9 @@ def gdpr_customer_redact(
         return {"status": "ok"}
     handle, payload = _compliance_handle_and_payload(request, raw)
     order_ids = payload.get("orders_to_redact") or payload.get("orders") or []
-    gdpr.redact_customer(db, handle, order_ids)
+    customer = payload.get("customer")
+    customer_id = customer.get("id") if isinstance(customer, dict) else None
+    gdpr.redact_customer(db, handle, order_ids, customer_id)
     return {"status": "ok"}
 
 
