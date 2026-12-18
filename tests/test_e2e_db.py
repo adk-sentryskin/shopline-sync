@@ -366,6 +366,24 @@ def test_full_product_sync_three_pages_with_429(client, pg, shopline):
     assert tuple(m) == ("Shop One", "https://shop.one", "Shopline")
 
 
+def test_product_sync_survives_identity_backfill_db_error(client, pg, shopline):
+    """public.merchants belongs to another service; if the UPDATE fails (missing
+    table/privilege) the product pages must still commit."""
+    _store(pg, "m1", "shop1")
+    with pg.begin() as conn:
+        conn.exec_driver_sql("DROP TABLE public.merchants")
+    try:
+        shopline.on("GET", "/merchants/shop.json", httpx.Response(200, json={"data": {"name": "S"}}))
+        shopline.on("GET", "/products/products.json", httpx.Response(200, json=_products_page(0, 3)))
+        r = client.post("/api/sync/products", headers={**API, "X-Merchant-Id": "m1"})
+        assert r.status_code == 200, r.text
+        assert r.json()["synced_count"] == 3
+        assert _counts(pg, "m1")["shopline_products"] == 3
+    finally:
+        with pg.begin() as conn:
+            conn.exec_driver_sql(MERCHANTS_DDL)
+
+
 # ---------------------------------------------------------------------------
 # Token refresh through the real refresh endpoint
 # ---------------------------------------------------------------------------
@@ -537,6 +555,25 @@ def test_oauth_reconnect_reactivates_needs_reauth_store(client, pg, shopline):
     assert r.status_code == 200
     st = _store_row(pg, sid)
     assert (st.is_active, st.access_token) == (STORE_ACTIVE, "tok-connect")
+
+
+def test_oauth_connect_survives_identity_backfill_db_error(client, pg, shopline):
+    """If public.merchants can't be updated, the merchant must still end up
+    connected (the identity backfill is documented as best-effort)."""
+    with pg.begin() as conn:
+        conn.exec_driver_sql("DROP TABLE public.merchants")
+    try:
+        _script_connect(shopline)
+        state = shopline_oauth.create_oauth_state("m9", "newshop")
+        r = client.get("/api/oauth/callback", params={"code": "abc", "customField": state})
+        assert r.status_code == 200, r.text
+        with Session(pg) as s:
+            st = s.query(ShoplineStore).filter_by(merchant_id="m9").one()
+            assert st.access_token == "tok-connect" and st.is_active == STORE_ACTIVE
+        assert _counts(pg, "m9")["shopline_products"] == 3
+    finally:
+        with pg.begin() as conn:
+            conn.exec_driver_sql(MERCHANTS_DDL)
 
 
 def test_oauth_callback_rejects_forged_state(client, pg, shopline):

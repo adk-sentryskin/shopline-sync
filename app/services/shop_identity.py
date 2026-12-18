@@ -49,11 +49,16 @@ def backfill_from_client(db: Session, store, client) -> Optional[str]:
 
     Best-effort: a shop-info failure (e.g. transient 5xx, missing scope) must
     never break the caller (connect or product sync), so errors are swallowed.
+    The UPDATE runs in a SAVEPOINT: ``public.merchants`` belongs to another
+    service, and a failed statement there (missing table/privilege, lock
+    timeout) would otherwise abort the caller's transaction — losing the OAuth
+    callback's pending store row, or every product page after it.
     Commits on success. Returns the resolved shop URL (or None).
     """
     try:
         info = client.get_shop_info()
-        url = apply_shop_identity(db, store.merchant_id, info)
+        with db.begin_nested():
+            url = apply_shop_identity(db, store.merchant_id, info)
         if url:
             store.site_url = url
         db.commit()
